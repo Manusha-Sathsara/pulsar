@@ -1,6 +1,6 @@
 [package]
 name = "pulsar"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 authors = ["Manusha Sathsara Jayasinghe <22fis0478@ms.sab.ac.lk>"]
 description = "PULSAR — Gamified, orbital-telemetry desktop task manager and visual resource monitor."
