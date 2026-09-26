@@ -137,9 +137,9 @@ mod tests {
             theme: ThemeId::PaperTelemetry,
             default_lens: ResourceLens::Memory,
             show_satellites: false,
-            show_quests: true,
-            boss_cpu_threshold_pct: 40.0,
-            boss_mem_threshold_pct: 20.0,
+            default_mode: crate::diagnostics::OptimizationMode::WorkFocus,
+            cpu_alert_threshold_pct: 80.0,
+            mem_alert_threshold_pct: 90.0,
             allow_protected_override: true,
         };
 

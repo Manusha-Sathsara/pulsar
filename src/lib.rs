@@ -1,9 +1,9 @@
-//! PULSAR — GUI-free domain core for gamified orbital system telemetry and safe process control.
+//! PULSAR — GUI-free domain core for orbital system telemetry, diagnostics, and safe process control.
 
 #![warn(missing_docs)]
 
 pub mod actions;
 pub mod config;
+pub mod diagnostics;
 pub mod error;
-pub mod gamification;
 pub mod telemetry;

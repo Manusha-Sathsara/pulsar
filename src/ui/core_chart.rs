@@ -1,21 +1,24 @@
-//! Signature Orbital Core concentric visualization with 60fps lerping and drill-down.
+//! Interactive Pie / Donut Breakdown visualization with 60fps lerping, drill-down, and side legend.
 
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use egui::epaint::{Mesh, WHITE_UV};
-use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui};
+use egui::{
+    Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, ScrollArea, Sense, Shape, Stroke,
+    Ui,
+};
 
 use pulsar::config::ResourceLens;
-use pulsar::gamification::{BossHog, LoadTier};
+use pulsar::diagnostics::{lookup_process_info, SystemStatus};
 use pulsar::telemetry::{AppCategory, AppGroup, SystemSnapshot};
 
 use super::theme::{
-    category_color, format_bps, format_bytes, load_tier_color, ThemePalette, OTHER_SLICE_COLOR,
+    category_color, format_bps, format_bytes, status_color, ThemePalette, OTHER_SLICE_COLOR,
     SLICE_PALETTE,
 };
 
-/// Grouping mode for the Main Orbital Ring.
+/// Grouping mode for the Pie Breakdown ring.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OrbitalGrouping {
     /// Group slices by normalized application (`AppGroup`).
@@ -25,7 +28,7 @@ pub enum OrbitalGrouping {
     Categories,
 }
 
-/// Persistent animation and interaction state for the Orbital Core.
+/// Persistent animation and interaction state for the Pie Breakdown ring.
 #[derive(Debug, Clone, Default)]
 pub struct OrbitalCoreState {
     /// Current grouping mode (`Apps` vs `Categories`).
@@ -42,34 +45,32 @@ pub struct OrbitalCoreState {
     pulse_phase: f32,
 }
 
-/// A single computed arc slice in the Orbital Core.
+/// A single computed arc slice in the Pie Breakdown ring.
 #[derive(Debug, Clone)]
 pub struct OrbitalSlice {
     /// Stable key used for selection and animation interpolation.
     pub key: String,
-    /// Human-readable label.
+    /// Human-readable label (friendly name when available).
     pub label: String,
     /// Normalized share of total capacity (`0.0..=1.0`).
     pub share: f32,
     /// Slice fill color.
     pub color: Color32,
-    /// CPU percentage for tooltip.
+    /// CPU percentage for readout.
     pub cpu_pct: f32,
-    /// Memory bytes for tooltip.
+    /// Memory bytes for readout.
     pub memory_bytes: u64,
-    /// Disk I/O bytes/sec for tooltip.
+    /// Disk I/O bytes/sec for readout.
     pub disk_bps: u64,
-    /// Number of child processes (or PID if drilled down).
+    /// Number of child processes (or 1 if drilled down).
     pub process_count: usize,
-    /// Child process fractions within this slice (for satellite orbs).
+    /// Child process fractions within this slice (for subtle outer indicators).
     pub child_weights: Vec<(u32, String, f32)>,
-    /// Whether this slice is a Boss Hog.
-    pub is_boss: bool,
-    /// Whether this slice represents the `"Other"` aggregate or `"FREE"` headroom.
+    /// Whether this slice represents an aggregate (`"Other"`, category, or PID).
     pub is_aggregate: bool,
 }
 
-/// Output events from drawing the Orbital Core.
+/// Output events from drawing the Pie Breakdown ring.
 #[derive(Debug, Default, Clone)]
 pub struct OrbitalCoreOutput {
     /// App ID selected via single-click.
@@ -86,7 +87,6 @@ pub fn build_orbital_slices(
     lens: ResourceLens,
     grouping: OrbitalGrouping,
     drill_down_app: Option<&str>,
-    boss_hogs: &[BossHog],
 ) -> (Vec<OrbitalSlice>, f32, String) {
     if let Some(app_id) = drill_down_app {
         if let Some(group) = snapshot.groups.iter().find(|g| g.id == app_id) {
@@ -95,7 +95,7 @@ pub fn build_orbital_slices(
     }
 
     match grouping {
-        OrbitalGrouping::Apps => build_app_slices(snapshot, lens, boss_hogs),
+        OrbitalGrouping::Apps => build_app_slices(snapshot, lens),
         OrbitalGrouping::Categories => build_category_slices(snapshot, lens),
     }
 }
@@ -147,14 +147,20 @@ fn system_occupied_and_readout(snapshot: &SystemSnapshot, lens: ResourceLens) ->
             let occ = (total_bps as f32 / (100.0 * 1024.0 * 1024.0)).clamp(0.0, 1.0);
             (occ, format_bps(total_bps))
         }
-        ResourceLens::Network => (cpu_frac, "NET TELEMETRY".to_string()),
+        ResourceLens::Network => (cpu_frac, "NET ACTIVITY".to_string()),
     }
+}
+
+fn friendly_group_name(group: &AppGroup) -> String {
+    lookup_process_info(&group.id).map_or_else(
+        || group.display_name.clone(),
+        |kb| kb.friendly_name.to_string(),
+    )
 }
 
 fn build_app_slices(
     snapshot: &SystemSnapshot,
     lens: ResourceLens,
-    boss_hogs: &[BossHog],
 ) -> (Vec<OrbitalSlice>, f32, String) {
     const MIN_SLICE_SHARE: f32 = 0.025;
 
@@ -168,7 +174,6 @@ fn build_app_slices(
 
     raw.sort_by(|a, b| b.1.total_cmp(&a.1));
 
-    // Normalize shares so occupied slices fit within `occupied` when sum exceeds `occupied`.
     let raw_sum: f32 = raw.iter().map(|(_, s)| *s).sum();
     let scale = if raw_sum > occupied && raw_sum > f32::EPSILON {
         occupied / raw_sum
@@ -194,7 +199,6 @@ fn build_app_slices(
             continue;
         }
 
-        let is_boss = boss_hogs.iter().any(|b| b.app_name == group.display_name);
         let child_sum: f32 = group
             .processes
             .iter()
@@ -214,7 +218,7 @@ fn build_app_slices(
 
         slices.push(OrbitalSlice {
             key: group.id.clone(),
-            label: group.display_name.clone(),
+            label: friendly_group_name(group),
             share,
             color: SLICE_PALETTE[idx % SLICE_PALETTE.len()],
             cpu_pct: group.total_cpu_pct,
@@ -222,7 +226,6 @@ fn build_app_slices(
             disk_bps: group.total_disk_bps,
             process_count: group.pids.len(),
             child_weights,
-            is_boss,
             is_aggregate: false,
         });
     }
@@ -238,7 +241,6 @@ fn build_app_slices(
             disk_bps: other_disk,
             process_count: other_procs,
             child_weights: Vec::new(),
-            is_boss: false,
             is_aggregate: true,
         });
     }
@@ -285,7 +287,6 @@ fn build_category_slices(
             disk_bps: disk,
             process_count: procs,
             child_weights: Vec::new(),
-            is_boss: false,
             is_aggregate: true,
         })
         .collect();
@@ -339,7 +340,6 @@ fn build_drilldown_slices(
                 disk_bps: p.disk_read_bps.saturating_add(p.disk_write_bps),
                 process_count: 1,
                 child_weights: Vec::new(),
-                is_boss: false,
                 is_aggregate: true,
             }
         })
@@ -349,7 +349,7 @@ fn build_drilldown_slices(
     (slices, 1.0, readout)
 }
 
-/// Draws the Orbital Core visualization and returns interaction results.
+/// Draws the Pie Breakdown visualization and returns interaction results.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_orbital_core(
     ui: &mut Ui,
@@ -358,14 +358,13 @@ pub fn draw_orbital_core(
     snapshot: Option<&SystemSnapshot>,
     lens: ResourceLens,
     health_score: u8,
-    load_tier: LoadTier,
-    boss_hogs: &[BossHog],
+    status: SystemStatus,
     selected_app: Option<&str>,
     show_satellites: bool,
 ) -> OrbitalCoreOutput {
     let mut output = OrbitalCoreOutput::default();
 
-    // Top bar inside Orbital Core canvas: Breadcrumb + Apps|Categories toggle
+    // Top bar inside Pie Breakdown canvas: Breadcrumb + Apps|Categories toggle
     ui.horizontal(|ui| {
         if state.drill_down_app.is_some() {
             if ui
@@ -417,17 +416,17 @@ pub fn draw_orbital_core(
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(avail.x, side), Sense::click_and_drag());
     let center = rect.center();
-    let max_radius = (side * 0.46).max(60.0);
+    let max_radius = (side * 0.45).max(60.0);
 
     // Advance 60fps animation state
     let dt = ui.input(|i| i.stable_dt).clamp(0.001, 0.1);
     let lerp_t = (1.0 - (-dt * 10.0).exp()).clamp(0.01, 1.0);
-    let cadence = match load_tier {
-        LoadTier::Zen => 0.8,
-        LoadTier::Flow => 1.5,
-        LoadTier::Charged => 2.4,
-        LoadTier::Overdrive => 3.6,
-        LoadTier::Critical => 5.2,
+    let cadence = match status {
+        SystemStatus::Optimal => 0.8,
+        SystemStatus::Moderate => 1.4,
+        SystemStatus::Elevated => 2.2,
+        SystemStatus::HighLoad => 3.4,
+        SystemStatus::Critical => 4.8,
     };
     state.pulse_phase = (state.pulse_phase + dt * cadence) % TAU;
     state.animated_health += (f32::from(health_score) - state.animated_health) * lerp_t;
@@ -444,16 +443,10 @@ pub fn draw_orbital_core(
         return output;
     };
 
-    let (slices, target_occupied, readout) = build_orbital_slices(
-        snap,
-        lens,
-        state.grouping,
-        state.drill_down_app.as_deref(),
-        boss_hogs,
-    );
+    let (slices, target_occupied, readout) =
+        build_orbital_slices(snap, lens, state.grouping, state.drill_down_app.as_deref());
     state.animated_occupied += (target_occupied - state.animated_occupied) * lerp_t;
 
-    // Lerp slice shares smoothly
     let mut lerped_slices: Vec<(OrbitalSlice, f32)> = slices
         .into_iter()
         .map(|s| {
@@ -467,7 +460,6 @@ pub fn draw_orbital_core(
         })
         .collect();
 
-    // Ensure total lerped share doesn't exceed 1.0 due to transient animation
     let lerped_sum: f32 = lerped_slices.iter().map(|(_, s)| *s).sum();
     if lerped_sum > 1.0 {
         for (_, s) in &mut lerped_slices {
@@ -476,15 +468,14 @@ pub fn draw_orbital_core(
     }
 
     let painter = ui.painter_at(rect);
-    let tier_color = load_tier_color(load_tier, palette);
+    let s_color = status_color(status, palette);
 
-    // Radii matching concentric anatomy
     let r_core = max_radius * 0.38;
-    let r_ring_inner = max_radius * 0.40;
-    let r_ring_outer = max_radius * 0.76;
+    let r_ring_inner = max_radius * 0.41;
+    let r_ring_outer = max_radius * 0.78;
     let r_halo = max_radius * 0.88;
 
-    // 1. Free Headroom track behind main orbital ring
+    // Free Headroom track behind main ring
     paint_annular_arc(
         &painter,
         center,
@@ -496,7 +487,6 @@ pub fn draw_orbital_core(
         Stroke::new(1.0_f32, palette.border_subtle),
     );
 
-    // Determine pointer polar coordinates for hit-testing
     let hover_pos = response.hover_pos();
     let pointer_polar = hover_pos.and_then(|pos| {
         let dx = pos.x - center.x;
@@ -513,7 +503,6 @@ pub fn draw_orbital_core(
         }
     });
 
-    // Compute arc angles and find hovered slice
     let mut cursor_angle = 0.0_f32;
     let mut hovered_idx: Option<usize> = None;
     let mut arc_spans: Vec<(f32, f32)> = Vec::with_capacity(lerped_slices.len());
@@ -531,7 +520,7 @@ pub fn draw_orbital_core(
         cursor_angle = end;
     }
 
-    // 2. Main Orbital Ring slices
+    // Main Pie Breakdown slices
     for (idx, ((slice, _), &(start, end))) in lerped_slices.iter().zip(&arc_spans).enumerate() {
         let sweep = end - start;
         if sweep <= 0.002 {
@@ -569,19 +558,9 @@ pub fn draw_orbital_core(
             stroke,
         );
 
-        // Outer Halo: Satellite orbs + Boss Reticle
+        // Subtle outer process dots when enabled
         if show_satellites && !slice.is_aggregate {
             let mid_angle = f32::midpoint(start, end) - FRAC_PI_2;
-            if slice.is_boss {
-                let reticle_pos = Pos2::new(
-                    center.x + mid_angle.cos() * (r_halo + 4.0),
-                    center.y + mid_angle.sin() * (r_halo + 4.0),
-                );
-                let pulse_r = 5.5 + 1.5 * state.pulse_phase.sin();
-                painter.circle_stroke(reticle_pos, pulse_r, Stroke::new(1.5_f32, palette.critical));
-                painter.circle_filled(reticle_pos, 2.5, palette.critical);
-            }
-
             let count = slice.child_weights.len();
             for (c_idx, (_, _, weight)) in slice.child_weights.iter().enumerate() {
                 let offset = if count > 1 {
@@ -589,14 +568,13 @@ pub fn draw_orbital_core(
                 } else {
                     0.0
                 };
-                let orb_angle =
-                    mid_angle + offset + 0.03 * (state.pulse_phase + c_idx as f32).sin();
-                let orb_r = r_halo - 4.0 + (c_idx as f32 * 3.0);
+                let orb_angle = mid_angle + offset;
+                let orb_r = r_halo - 2.0;
                 let orb_pos = Pos2::new(
                     center.x + orb_angle.cos() * orb_r,
                     center.y + orb_angle.sin() * orb_r,
                 );
-                let dot_r = (2.0 + weight * 4.0).clamp(2.0, 5.5);
+                let dot_r = (2.0 + weight * 3.5).clamp(2.0, 5.0);
                 painter.circle_filled(orb_pos, dot_r, slice.color.gamma_multiply(0.85));
             }
         }
@@ -620,13 +598,12 @@ pub fn draw_orbital_core(
         );
     }
 
-    // 3. Center Core (0-38% diameter)
+    // Center Core
     painter.circle_filled(center, r_core, palette.bg_surface);
-    let pulse_alpha = 0.35 + 0.35 * (0.5 + 0.5 * state.pulse_phase.sin());
     painter.circle_stroke(
         center,
         r_core - 3.0,
-        Stroke::new(2.5_f32, tier_color.gamma_multiply(pulse_alpha)),
+        Stroke::new(2.5_f32, s_color.gamma_multiply(0.75)),
     );
 
     // Health Score
@@ -634,30 +611,30 @@ pub fn draw_orbital_core(
         Pos2::new(center.x, center.y - 16.0),
         Align2::CENTER_CENTER,
         format!("{:.0}", state.animated_health),
-        FontId::monospace(34.0),
+        FontId::monospace(32.0),
         palette.text_primary,
     );
 
-    // Load Tier pill
+    // Status pill
     let tier_rect =
-        Rect::from_center_size(Pos2::new(center.x, center.y + 12.0), egui::vec2(78.0, 18.0));
+        Rect::from_center_size(Pos2::new(center.x, center.y + 12.0), egui::vec2(82.0, 18.0));
     painter.rect_filled(
         tier_rect,
         CornerRadius::same(255),
-        tier_color.gamma_multiply(0.22),
+        s_color.gamma_multiply(0.22),
     );
     painter.rect_stroke(
         tier_rect,
         CornerRadius::same(255),
-        Stroke::new(1.0_f32, tier_color),
+        Stroke::new(1.0_f32, s_color),
         egui::StrokeKind::Inside,
     );
     painter.text(
         tier_rect.center(),
         Align2::CENTER_CENTER,
-        load_tier.label().to_ascii_uppercase(),
-        FontId::proportional(10.0),
-        tier_color,
+        status.label().to_ascii_uppercase(),
+        FontId::proportional(9.5),
+        s_color,
     );
 
     // Total occupied readout
@@ -669,7 +646,7 @@ pub fn draw_orbital_core(
         palette.text_secondary,
     );
 
-    // 4. Hover tooltip & click/double-click interactions
+    // Hover tooltip & click/double-click interactions
     if let Some(idx) = hovered_idx {
         if let Some((slice, share)) = lerped_slices.get(idx) {
             if hover_pos.is_some() {
@@ -720,9 +697,165 @@ pub fn draw_orbital_core(
     output
 }
 
+/// Draws a clean side Legend panel for the Resource Map view so every slice is readable without hovering.
+pub fn draw_slices_legend(
+    ui: &mut Ui,
+    palette: &ThemePalette,
+    slices: &[OrbitalSlice],
+    occupied: f32,
+    selected_app: Option<&str>,
+) -> Option<String> {
+    let mut clicked_app = None;
+
+    egui::Frame::NONE
+        .fill(palette.bg_surface)
+        .stroke(Stroke::new(1.0_f32, palette.border_subtle))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(egui::Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_min_height(ui.available_height());
+            ui.label(
+                RichText::new("Resource Legend")
+                    .size(13.5)
+                    .strong()
+                    .color(palette.text_primary),
+            );
+            ui.label(
+                RichText::new("Click any app to inspect or manage")
+                    .size(11.0)
+                    .color(palette.text_muted),
+            );
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(6.0);
+
+            ScrollArea::vertical()
+                .id_salt("resource_map_legend_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    for slice in slices {
+                        let is_selected = selected_app == Some(slice.key.as_str());
+                        let row_fill = if is_selected {
+                            palette.accent_primary.gamma_multiply(0.16)
+                        } else {
+                            palette.bg_elevated.gamma_multiply(0.55)
+                        };
+                        let row_stroke = if is_selected {
+                            palette.accent_primary
+                        } else {
+                            Color32::TRANSPARENT
+                        };
+
+                        let resp = egui::Frame::NONE
+                            .fill(row_fill)
+                            .stroke(Stroke::new(1.0_f32, row_stroke))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(egui::Margin::symmetric(8, 6))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    let (dot_rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(10.0, 10.0),
+                                        Sense::hover(),
+                                    );
+                                    ui.painter()
+                                        .circle_filled(dot_rect.center(), 4.5, slice.color);
+
+                                    let name_w = (ui.available_width() - 108.0).max(60.0);
+                                    ui.allocate_ui_with_layout(
+                                        egui::vec2(name_w, 18.0),
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&slice.label)
+                                                        .size(12.0)
+                                                        .color(palette.text_primary),
+                                                )
+                                                .truncate(),
+                                            );
+                                        },
+                                    );
+
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                RichText::new(format_bytes(slice.memory_bytes))
+                                                    .monospace()
+                                                    .size(11.0)
+                                                    .color(palette.text_secondary),
+                                            );
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{:.1}%",
+                                                    slice.share * 100.0
+                                                ))
+                                                .monospace()
+                                                .size(11.0)
+                                                .strong()
+                                                .color(palette.text_primary),
+                                            );
+                                        },
+                                    );
+                                });
+                            })
+                            .response;
+
+                        if !slice.is_aggregate && resp.interact(Sense::click()).clicked() {
+                            clicked_app = Some(slice.key.clone());
+                        }
+                    }
+
+                    let free_pct = ((1.0 - occupied).max(0.0)) * 100.0;
+                    if free_pct > 0.5 {
+                        ui.add_space(4.0);
+                        egui::Frame::NONE
+                            .fill(palette.bg_canvas)
+                            .stroke(Stroke::new(1.0_f32, palette.border_subtle))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(egui::Margin::symmetric(8, 6))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    let (dot_rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(10.0, 10.0),
+                                        Sense::hover(),
+                                    );
+                                    ui.painter().circle_stroke(
+                                        dot_rect.center(),
+                                        4.0,
+                                        Stroke::new(1.5_f32, palette.text_muted),
+                                    );
+                                    ui.label(
+                                        RichText::new("Free Headroom")
+                                            .size(12.0)
+                                            .color(palette.text_muted),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                RichText::new(format!("{free_pct:.1}%"))
+                                                    .monospace()
+                                                    .size(11.0)
+                                                    .color(palette.text_muted),
+                                            );
+                                        },
+                                    );
+                                });
+                            });
+                    }
+                });
+        });
+
+    clicked_app
+}
+
 /// Paints an annular arc segment using a triangle-strip `Mesh` for crisp rendering at any angle.
 #[allow(clippy::too_many_arguments)]
-fn paint_annular_arc(
+pub fn paint_annular_arc(
     painter: &egui::Painter,
     center: Pos2,
     inner_r: f32,
@@ -798,13 +931,8 @@ mod tests {
     #[test]
     fn handles_zero_total_and_single_slice() {
         let empty = snap_with_groups(Vec::new());
-        let (slices, occ, _) = build_orbital_slices(
-            &empty,
-            ResourceLens::Combined,
-            OrbitalGrouping::Apps,
-            None,
-            &[],
-        );
+        let (slices, occ, _) =
+            build_orbital_slices(&empty, ResourceLens::Combined, OrbitalGrouping::Apps, None);
         assert!(slices.is_empty());
         assert!(occ.is_finite());
 
@@ -820,13 +948,8 @@ mod tests {
             processes: Vec::new(),
             is_protected: false,
         }]);
-        let (slices_one, _, _) = build_orbital_slices(
-            &single,
-            ResourceLens::Combined,
-            OrbitalGrouping::Apps,
-            None,
-            &[],
-        );
+        let (slices_one, _, _) =
+            build_orbital_slices(&single, ResourceLens::Combined, OrbitalGrouping::Apps, None);
         assert_eq!(slices_one.len(), 1);
         assert_eq!(slices_one[0].key, "chrome");
     }
@@ -860,13 +983,8 @@ mod tests {
             },
         ];
         let snap = snap_with_groups(groups);
-        let (slices, _, _) = build_orbital_slices(
-            &snap,
-            ResourceLens::Combined,
-            OrbitalGrouping::Apps,
-            None,
-            &[],
-        );
+        let (slices, _, _) =
+            build_orbital_slices(&snap, ResourceLens::Combined, OrbitalGrouping::Apps, None);
         assert!(slices.iter().any(|s| s.key == "__other__"));
     }
 }

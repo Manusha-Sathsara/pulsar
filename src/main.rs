@@ -1,4 +1,4 @@
-//! PULSAR — Gamified, orbital-telemetry desktop task manager and visual resource monitor.
+//! PULSAR — System monitor, resource visualizer, and background optimizer.
 
 #![warn(missing_docs)]
 
@@ -27,7 +27,7 @@ fn main() -> ExitCode {
 
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("PULSAR — Orbital System Telemetry")
+            .with_title("PULSAR — System Monitor & Optimizer")
             .with_inner_size([1280.0, 820.0])
             .with_min_inner_size([960.0, 620.0]),
         ..Default::default()

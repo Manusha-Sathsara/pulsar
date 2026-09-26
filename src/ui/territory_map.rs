@@ -422,7 +422,7 @@ pub fn draw_pulse_trends(
                             RichText::new(format!("RAM {ram_now:.1}%"))
                                 .monospace()
                                 .size(12.0)
-                                .color(palette.zen),
+                                .color(palette.healthy),
                         );
                         ui.label(
                             RichText::new(format!("CPU {cpu_now:.1}%"))
@@ -446,7 +446,7 @@ pub fn draw_pulse_trends(
                     100.0,
                     palette.accent_primary,
                 );
-                draw_sparkline(&painter, rect.shrink(6.0), &ram_pts, 100.0, palette.zen);
+                draw_sparkline(&painter, rect.shrink(6.0), &ram_pts, 100.0, palette.healthy);
             });
 
         // Top 5 hogs sparklines

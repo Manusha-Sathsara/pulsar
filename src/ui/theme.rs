@@ -3,21 +3,21 @@
 use egui::{Color32, CornerRadius, Stroke, Visuals};
 
 use pulsar::config::ThemeId;
-use pulsar::gamification::LoadTier;
+use pulsar::diagnostics::SystemStatus;
 use pulsar::telemetry::AppCategory;
 
-/// 10-slice colorblind-considerate process palette from `VISUAL_IDENTITY.md`.
+/// 10-slice colorblind-considerate process palette.
 pub const SLICE_PALETTE: [Color32; 10] = [
-    Color32::from_rgb(0x38, 0xBD, 0xF8), // 0: Orbital Cyan
-    Color32::from_rgb(0xF5, 0x9E, 0x0B), // 1: Solar Amber
-    Color32::from_rgb(0x14, 0xB8, 0xA6), // 2: Bio Teal
-    Color32::from_rgb(0xFB, 0x71, 0x85), // 3: Signal Coral
-    Color32::from_rgb(0x81, 0x8C, 0xF8), // 4: Indigo Pulse
-    Color32::from_rgb(0x84, 0xCC, 0x16), // 5: Lime Telemetry
-    Color32::from_rgb(0xFB, 0x92, 0x3C), // 6: Apricot Spark
-    Color32::from_rgb(0xE8, 0x79, 0xF9), // 7: Magenta Drift
-    Color32::from_rgb(0x60, 0xA5, 0xFA), // 8: Cobalt Deep
-    Color32::from_rgb(0xEA, 0xCC, 0x15), // 9: Gold Ochre
+    Color32::from_rgb(0x00, 0xC4, 0xFF), // 0: Cyan Accent
+    Color32::from_rgb(0xF5, 0x9E, 0x0B), // 1: Amber
+    Color32::from_rgb(0x10, 0xD9, 0x94), // 2: Emerald
+    Color32::from_rgb(0xFB, 0x71, 0x85), // 3: Coral
+    Color32::from_rgb(0x81, 0x8C, 0xF8), // 4: Indigo
+    Color32::from_rgb(0x84, 0xCC, 0x16), // 5: Lime
+    Color32::from_rgb(0xFB, 0x92, 0x3C), // 6: Orange
+    Color32::from_rgb(0xE8, 0x79, 0xF9), // 7: Magenta
+    Color32::from_rgb(0x60, 0xA5, 0xFA), // 8: Cobalt
+    Color32::from_rgb(0xEA, 0xCC, 0x15), // 9: Gold
 ];
 
 /// Neutral slate color for aggregated `"Other"` long-tail slices.
@@ -26,31 +26,33 @@ pub const OTHER_SLICE_COLOR: Color32 = Color32::from_rgb(0x47, 0x55, 0x69);
 /// Complete color token set for a PULSAR visual theme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ThemePalette {
+    /// Left navigation sidebar background.
+    pub bg_sidebar: Color32,
     /// Primary window canvas background.
     pub bg_canvas: Color32,
-    /// Cards, panels, and orbital well background.
+    /// Cards, panels, and chart containers.
     pub bg_surface: Color32,
-    /// Modals, tooltips, and hovered rows.
+    /// Hovered rows, inputs, and elevated surfaces.
     pub bg_elevated: Color32,
     /// Hairline dividers and card borders.
     pub border_subtle: Color32,
     /// Headings and primary metrics.
     pub text_primary: Color32,
-    /// Labels, metadata, and PIDs.
+    /// Labels, metadata, and descriptions.
     pub text_secondary: Color32,
     /// Inactive hints and axis ticks.
     pub text_muted: Color32,
-    /// Interactive focus and active tab accent.
+    /// Interactive focus and active navigation accent.
     pub accent_primary: Color32,
-    /// Zen tier semantic color.
-    pub zen: Color32,
-    /// Flow tier semantic color.
-    pub flow: Color32,
-    /// Charged tier semantic color.
-    pub charged: Color32,
-    /// Overdrive tier semantic color.
-    pub overdrive: Color32,
-    /// Critical tier semantic color.
+    /// Healthy / Optimal status color.
+    pub healthy: Color32,
+    /// Moderate workload status color.
+    pub moderate: Color32,
+    /// Elevated workload status color.
+    pub elevated: Color32,
+    /// High-load status color.
+    pub high_load: Color32,
+    /// Critical saturation / danger color.
     pub critical: Color32,
     /// Whether this theme is a light-mode palette.
     pub is_light: bool,
@@ -62,22 +64,24 @@ impl ThemePalette {
     pub const fn from_id(id: ThemeId) -> Self {
         match id {
             ThemeId::ObsidianCockpit => Self {
-                bg_canvas: Color32::from_rgb(0x0B, 0x0F, 0x17),
-                bg_surface: Color32::from_rgb(0x12, 0x18, 0x24),
-                bg_elevated: Color32::from_rgb(0x19, 0x22, 0x33),
-                border_subtle: Color32::from_rgb(0x23, 0x2F, 0x46),
-                text_primary: Color32::from_rgb(0xE6, 0xED, 0xF7),
-                text_secondary: Color32::from_rgb(0x8B, 0x9B, 0xB4),
-                text_muted: Color32::from_rgb(0x5A, 0x6B, 0x84),
-                accent_primary: Color32::from_rgb(0x38, 0xBD, 0xF8),
-                zen: Color32::from_rgb(0x2D, 0xD4, 0xBF),
-                flow: Color32::from_rgb(0x38, 0xBD, 0xF8),
-                charged: Color32::from_rgb(0xFB, 0xBF, 0x24),
-                overdrive: Color32::from_rgb(0xFB, 0x92, 0x3C),
-                critical: Color32::from_rgb(0xF4, 0x3F, 0x5E),
+                bg_sidebar: Color32::from_rgb(0x0D, 0x15, 0x20),
+                bg_canvas: Color32::from_rgb(0x11, 0x1B, 0x2B),
+                bg_surface: Color32::from_rgb(0x17, 0x23, 0x36),
+                bg_elevated: Color32::from_rgb(0x1E, 0x2D, 0x44),
+                border_subtle: Color32::from_rgb(0x23, 0x33, 0x4B),
+                text_primary: Color32::from_rgb(0xEB, 0xF2, 0xFA),
+                text_secondary: Color32::from_rgb(0x94, 0xA3, 0xB8),
+                text_muted: Color32::from_rgb(0x64, 0x74, 0x8B),
+                accent_primary: Color32::from_rgb(0x00, 0xC4, 0xFF),
+                healthy: Color32::from_rgb(0x10, 0xD9, 0x94),
+                moderate: Color32::from_rgb(0x00, 0xC4, 0xFF),
+                elevated: Color32::from_rgb(0xF5, 0x9E, 0x0B),
+                high_load: Color32::from_rgb(0xFB, 0x92, 0x3C),
+                critical: Color32::from_rgb(0xEF, 0x44, 0x44),
                 is_light: false,
             },
             ThemeId::PaperTelemetry => Self {
+                bg_sidebar: Color32::from_rgb(0xEA, 0xEF, 0xF6),
                 bg_canvas: Color32::from_rgb(0xF4, 0xF6, 0xFA),
                 bg_surface: Color32::from_rgb(0xFF, 0xFF, 0xFF),
                 bg_elevated: Color32::from_rgb(0xE9, 0xEE, 0xF6),
@@ -86,26 +90,27 @@ impl ThemePalette {
                 text_secondary: Color32::from_rgb(0x47, 0x55, 0x69),
                 text_muted: Color32::from_rgb(0x94, 0xA3, 0xB8),
                 accent_primary: Color32::from_rgb(0x02, 0x84, 0xC7),
-                zen: Color32::from_rgb(0x0D, 0x94, 0x88),
-                flow: Color32::from_rgb(0x02, 0x84, 0xC7),
-                charged: Color32::from_rgb(0xD9, 0x77, 0x06),
-                overdrive: Color32::from_rgb(0xEA, 0x58, 0x0C),
+                healthy: Color32::from_rgb(0x05, 0x96, 0x69),
+                moderate: Color32::from_rgb(0x02, 0x84, 0xC7),
+                elevated: Color32::from_rgb(0xD9, 0x77, 0x06),
+                high_load: Color32::from_rgb(0xEA, 0x58, 0x0C),
                 critical: Color32::from_rgb(0xDC, 0x26, 0x26),
                 is_light: true,
             },
             ThemeId::HighContrast => Self {
+                bg_sidebar: Color32::from_rgb(0x00, 0x00, 0x00),
                 bg_canvas: Color32::from_rgb(0x00, 0x00, 0x00),
                 bg_surface: Color32::from_rgb(0x0A, 0x0A, 0x0A),
-                bg_elevated: Color32::from_rgb(0x14, 0x14, 0x14),
+                bg_elevated: Color32::from_rgb(0x16, 0x16, 0x16),
                 border_subtle: Color32::from_rgb(0xFF, 0xFF, 0xFF),
                 text_primary: Color32::from_rgb(0xFF, 0xFF, 0xFF),
                 text_secondary: Color32::from_rgb(0xE2, 0xE8, 0xF0),
                 text_muted: Color32::from_rgb(0xCB, 0xD5, 0xE1),
                 accent_primary: Color32::from_rgb(0x00, 0xE5, 0xFF),
-                zen: Color32::from_rgb(0x00, 0xFF, 0xAA),
-                flow: Color32::from_rgb(0x00, 0xE5, 0xFF),
-                charged: Color32::from_rgb(0xFF, 0xD6, 0x00),
-                overdrive: Color32::from_rgb(0xFF, 0x88, 0x00),
+                healthy: Color32::from_rgb(0x00, 0xFF, 0xAA),
+                moderate: Color32::from_rgb(0x00, 0xE5, 0xFF),
+                elevated: Color32::from_rgb(0xFF, 0xD6, 0x00),
+                high_load: Color32::from_rgb(0xFF, 0x88, 0x00),
                 critical: Color32::from_rgb(0xFF, 0x2A, 0x55),
                 is_light: false,
             },
@@ -113,15 +118,15 @@ impl ThemePalette {
     }
 }
 
-/// Returns the semantic color for a [`LoadTier`] using the active [`ThemePalette`].
+/// Returns the semantic color for a [`SystemStatus`] using the active [`ThemePalette`].
 #[must_use]
-pub const fn load_tier_color(tier: LoadTier, palette: &ThemePalette) -> Color32 {
-    match tier {
-        LoadTier::Zen => palette.zen,
-        LoadTier::Flow => palette.flow,
-        LoadTier::Charged => palette.charged,
-        LoadTier::Overdrive => palette.overdrive,
-        LoadTier::Critical => palette.critical,
+pub const fn status_color(status: SystemStatus, palette: &ThemePalette) -> Color32 {
+    match status {
+        SystemStatus::Optimal => palette.healthy,
+        SystemStatus::Moderate => palette.moderate,
+        SystemStatus::Elevated => palette.elevated,
+        SystemStatus::HighLoad => palette.high_load,
+        SystemStatus::Critical => palette.critical,
     }
 }
 

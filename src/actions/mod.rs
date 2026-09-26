@@ -130,6 +130,97 @@ impl ProcessController for SysinfoProcessController {
     }
 }
 
+/// Opens the OS file manager highlighting the given executable path.
+///
+/// On Windows, runs `explorer.exe /select,<exe_path>`.
+///
+/// # Errors
+/// Returns [`ActionError::UtilityFailed`] if `exe_path` is empty or the file manager
+/// cannot be launched.
+pub fn open_file_location(exe_path: &str) -> Result<(), ActionError> {
+    let trimmed = exe_path.trim();
+    if trimmed.is_empty() {
+        return Err(ActionError::UtilityFailed {
+            action: "open_file_location".to_string(),
+            reason: "executable path is empty".to_string(),
+        });
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg(format!("/select,{trimmed}"))
+            .spawn()
+            .map(|_| ())
+            .map_err(|err| ActionError::UtilityFailed {
+                action: "open_file_location".to_string(),
+                reason: err.to_string(),
+            })
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let parent = std::path::Path::new(trimmed)
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("/"));
+        let opener = if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        };
+        std::process::Command::new(opener)
+            .arg(parent)
+            .spawn()
+            .map(|_| ())
+            .map_err(|err| ActionError::UtilityFailed {
+                action: "open_file_location".to_string(),
+                reason: err.to_string(),
+            })
+    }
+}
+
+/// Gracefully restarts Windows File Explorer (`explorer.exe`) to recover a frozen taskbar or shell.
+///
+/// # Errors
+/// Returns [`ActionError::UtilityFailed`] if `explorer.exe` cannot be restarted or if called on
+/// a non-Windows operating system.
+pub fn restart_explorer() -> Result<(), ActionError> {
+    #[cfg(target_os = "windows")]
+    {
+        let kill_status = std::process::Command::new("taskkill")
+            .args(["/F", "/IM", "explorer.exe"])
+            .status()
+            .map_err(|err| ActionError::UtilityFailed {
+                action: "restart_explorer".to_string(),
+                reason: format!("failed to stop explorer.exe: {err}"),
+            })?;
+
+        // Exit code 128 means explorer.exe was not running; we can still launch it cleanly.
+        if !kill_status.success() && kill_status.code() != Some(128) {
+            return Err(ActionError::UtilityFailed {
+                action: "restart_explorer".to_string(),
+                reason: format!("taskkill exited with status {kill_status}"),
+            });
+        }
+
+        std::process::Command::new("explorer.exe")
+            .spawn()
+            .map(|_| ())
+            .map_err(|err| ActionError::UtilityFailed {
+                action: "restart_explorer".to_string(),
+                reason: format!("failed to start explorer.exe: {err}"),
+            })
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err(ActionError::UtilityFailed {
+            action: "restart_explorer".to_string(),
+            reason: "restarting Windows Explorer is only supported on Windows".to_string(),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,5 +244,11 @@ mod tests {
             err_idle,
             Err(ActionError::ProtectedProcess { .. })
         ));
+    }
+
+    #[test]
+    fn open_file_location_rejects_empty_path() {
+        let res = open_file_location("   ");
+        assert!(matches!(res, Err(ActionError::UtilityFailed { .. })));
     }
 }

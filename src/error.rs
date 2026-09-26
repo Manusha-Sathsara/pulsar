@@ -90,6 +90,15 @@ pub enum ActionError {
     /// Attempted to act on an application group with no active PIDs.
     #[error("application group '{0}' contains no active processes")]
     EmptyGroup(String),
+
+    /// A system utility helper action failed.
+    #[error("utility action '{action}' failed: {reason}")]
+    UtilityFailed {
+        /// Utility action name.
+        action: String,
+        /// Human-readable failure reason.
+        reason: String,
+    },
 }
 
 #[cfg(test)]

@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::diagnostics::OptimizationMode;
+
 /// Visual theme preset identifier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum ThemeId {
@@ -120,12 +122,12 @@ pub struct UserSettings {
     pub default_lens: ResourceLens,
     /// Whether to render orbiting app satellites around the core.
     pub show_satellites: bool,
-    /// Whether to show the gamified quests & achievements panel.
-    pub show_quests: bool,
-    /// CPU percentage threshold above which a non-protected app is flagged as a Boss Hog.
-    pub boss_cpu_threshold_pct: f32,
-    /// Memory percentage threshold above which a non-protected app is flagged as a Boss Hog.
-    pub boss_mem_threshold_pct: f32,
+    /// Default optimization profile for background cleanup scanning.
+    pub default_mode: OptimizationMode,
+    /// System CPU percentage threshold above which a spike event is logged.
+    pub cpu_alert_threshold_pct: f32,
+    /// System RAM percentage threshold above which a spike event is logged.
+    pub mem_alert_threshold_pct: f32,
     /// Whether to allow overriding protected-process guardrails (kernel/self remain locked).
     pub allow_protected_override: bool,
 }
@@ -137,9 +139,9 @@ impl Default for UserSettings {
             theme: ThemeId::ObsidianCockpit,
             default_lens: ResourceLens::Combined,
             show_satellites: true,
-            show_quests: true,
-            boss_cpu_threshold_pct: 25.0,
-            boss_mem_threshold_pct: 15.0,
+            default_mode: OptimizationMode::Balanced,
+            cpu_alert_threshold_pct: 70.0,
+            mem_alert_threshold_pct: 85.0,
             allow_protected_override: false,
         }
     }

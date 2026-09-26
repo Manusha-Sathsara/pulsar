@@ -8,14 +8,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use chrono::{DateTime, Duration, Utc};
 use pulsar::actions::process_guard::is_protected_process;
 use pulsar::actions::watchlist::Watchlist;
-use pulsar::config::schema::UserSettings;
+use pulsar::config::schema::{ResourceLens, ThemeId, UserSettings};
 use pulsar::config::ConfigManager;
-use pulsar::error::TelemetryError;
-use pulsar::gamification::{GamificationEngine, LoadTier, QuestStatus};
-use pulsar::telemetry::grouping::group_processes;
-use pulsar::telemetry::{
-    AppCategory, MockTelemetryProvider, ProcessSample, SystemSnapshot, TelemetryProvider,
+use pulsar::diagnostics::{
+    lookup_process_info, scan_background_candidates, DiagnosticsEngine, OptimizationMode,
+    SafetyAdvice, SystemStatus,
 };
+use pulsar::error::TelemetryError;
+use pulsar::telemetry::grouping::group_processes;
+use pulsar::telemetry::{MockTelemetryProvider, ProcessSample, SystemSnapshot, TelemetryProvider};
 
 const GIB: u64 = 1024 * 1024 * 1024;
 const MIB: u64 = 1024 * 1024;
@@ -73,7 +74,7 @@ fn temp_dir(label: &str) -> PathBuf {
 }
 
 #[test]
-fn multi_tick_zen_to_overdrive_boss_hog_reclaim_and_quests() -> Result<(), Box<dyn Error>> {
+fn multi_tick_optimal_to_high_load_spike_reclaim_and_recovery() -> Result<(), Box<dyn Error>> {
     let self_pid = 99_999_u32;
     let total_mem = 16 * GIB;
     let t0 = Utc::now();
@@ -84,7 +85,7 @@ fn multi_tick_zen_to_overdrive_boss_hog_reclaim_and_quests() -> Result<(), Box<d
     assert!(is_protected_process(4, "System", self_pid));
     assert!(is_protected_process(700, "lsass.exe", self_pid));
     assert!(is_protected_process(self_pid, "pulsar.exe", self_pid));
-    assert!(!is_protected_process(2001, "chrome.exe", self_pid));
+    assert!(!is_protected_process(2001, "onedrive.exe", self_pid));
 
     // Pin Chrome to the user's Watchlist (case/suffix normalized).
     let mut watchlist = Watchlist::new();
@@ -92,7 +93,7 @@ fn multi_tick_zen_to_overdrive_boss_hog_reclaim_and_quests() -> Result<(), Box<d
     assert!(watchlist.contains("chrome"));
     assert_eq!(watchlist.len(), 1);
 
-    // Tick 1: Zen baseline (low CPU, low RAM).
+    // Tick 1: Optimal baseline (low CPU, low RAM).
     let tick1 = build_snapshot(
         t0,
         10.0,
@@ -104,85 +105,85 @@ fn multi_tick_zen_to_overdrive_boss_hog_reclaim_and_quests() -> Result<(), Box<d
         ],
     );
 
-    // Tick 2: Overdrive spike with a Chrome Boss Hog and a heavy protected process.
+    // Tick 2: HighLoad spike with CPU/RAM alerts, background bloat, and a heavy protected process.
     let tick2 = build_snapshot(
         t0 + Duration::seconds(2),
         85.0,
-        12 * GIB,
+        14 * GIB,
         total_mem,
         vec![
             make_process(700, "lsass.exe", 40.0, 4 * GIB, 0, self_pid),
-            make_process(2001, "chrome.exe", 24.0, 2600 * MIB, 0, self_pid),
-            make_process(2002, "chrome.exe", 18.0, 2000 * MIB, 0, self_pid),
+            make_process(2001, "onedrive.exe", 1.0, 240 * MIB, 0, self_pid),
+            make_process(2002, "chrome.exe", 1.5, 600 * MIB, 0, self_pid),
             make_process(1001, "code.exe", 4.0, 512 * MIB, 0, self_pid),
         ],
     );
 
-    // Ticks 3..=6: Calm Zen recovery over 36 seconds (4 * 9s) after taming Chrome.
-    let mut snapshots = vec![tick1, tick2];
-    for step in 1..=4_i64 {
-        snapshots.push(build_snapshot(
-            t0 + Duration::seconds(2 + step * 9),
-            8.0,
-            2 * GIB,
-            total_mem,
-            vec![
-                make_process(4, "System", 1.0, 200 * MIB, 0, self_pid),
-                make_process(1001, "code.exe", 4.0, 400 * MIB, 0, self_pid),
-            ],
-        ));
-    }
+    // Tick 3: Calm recovery well below the hysteresis deadband (< 21% composite load).
+    let tick3 = build_snapshot(
+        t0 + Duration::seconds(10),
+        8.0,
+        2 * GIB,
+        total_mem,
+        vec![
+            make_process(4, "System", 1.0, 200 * MIB, 0, self_pid),
+            make_process(1001, "code.exe", 4.0, 400 * MIB, 0, self_pid),
+        ],
+    );
 
-    let mut provider = MockTelemetryProvider::new(snapshots);
-    let mut engine = GamificationEngine::new(None);
+    let mut provider = MockTelemetryProvider::new(vec![tick1, tick2, tick3]);
+    let mut engine = DiagnosticsEngine::new(
+        settings.default_mode,
+        settings.cpu_alert_threshold_pct,
+        settings.mem_alert_threshold_pct,
+    );
 
-    // Tick 1 -> Zen
+    // Tick 1 -> Optimal
     let snap1 = provider.sample()?;
-    engine.update(&snap1, &settings, watchlist.len());
-    assert_eq!(engine.current_tier(), LoadTier::Zen);
-    assert!(engine.health_score >= 80);
-    assert_eq!(engine.boss_hogs, []);
+    engine.update(&snap1);
+    assert_eq!(engine.current_status(), SystemStatus::Optimal);
+    assert!(engine.health_score >= 85);
+    assert!(engine.status_summary.contains("smoothly"));
+    assert_eq!(engine.spike_log.len(), 0);
+    assert_eq!(engine.candidates, []);
 
-    // Tick 2 -> Overdrive + Boss Hog (Chrome flagged, protected lsass.exe excluded).
+    // Tick 2 -> HighLoad + SpikeLog + BloatCandidates (lsass.exe excluded).
     let snap2 = provider.sample()?;
-    engine.update(&snap2, &settings, watchlist.len());
-    assert_eq!(engine.current_tier(), LoadTier::Overdrive);
-    assert_ne!(engine.boss_hogs, []);
-    assert_eq!(engine.boss_hogs[0].app_name, "Chrome");
-    assert_eq!(engine.boss_hogs[0].category, AppCategory::Browser);
-    assert!(engine.boss_hogs.iter().all(|b| b.app_name != "Lsass"));
-
-    // User reclaims Chrome's RAM & CPU.
-    let chrome_group = snap2
-        .groups
-        .iter()
-        .find(|g| g.id == "chrome")
-        .ok_or("expected chrome group in tick 2")?;
-    engine.record_process_reclaimed(chrome_group.total_memory_bytes, chrome_group.total_cpu_pct);
-    assert_eq!(engine.profile.bosses_tamed, 1);
-    assert!(engine.profile.xp >= 25);
-
-    // Ticks 3..=6 -> Recover to Zen, complete Trim the Herd, Watchlist Guardian, and Zen Streak.
-    while provider.remaining() > 0 {
-        let snap = provider.sample()?;
-        engine.update(&snap, &settings, watchlist.len());
-    }
-    assert_eq!(engine.current_tier(), LoadTier::Zen);
-    assert_eq!(engine.boss_hogs, []);
-
-    // All three default quests should now be completed (120 + 100 + 75 = 295 XP) + 25 reclaim XP = 320 XP.
+    engine.update(&snap2);
+    assert_eq!(engine.current_status(), SystemStatus::HighLoad);
+    assert!(engine.health_score < 30);
+    assert!(engine.spike_log.len() >= 2);
     assert!(engine
-        .quest_tracker
-        .quests
+        .spike_log
+        .events()
         .iter()
-        .all(|q| q.status == QuestStatus::Completed));
-    assert_eq!(engine.profile.xp, 320);
-    assert!(engine.profile.level >= 2);
+        .any(|e| e.app_name == "System" && e.metric == "CPU"));
     assert!(engine
-        .quest_tracker
-        .achievements
+        .spike_log
+        .events()
         .iter()
-        .any(|a| a.id == "first_reclaim" && a.unlocked));
+        .any(|e| e.app_name == "System" && e.metric == "RAM"));
+
+    let scanned = scan_background_candidates(&snap2, OptimizationMode::Balanced);
+    assert_eq!(engine.candidates, scanned);
+    assert_ne!(engine.candidates, []);
+    assert!(engine.candidates.iter().all(|c| c.group_id != "lsass"));
+    assert!(engine.candidates.iter().any(|c| c.group_id == "onedrive"));
+    assert!(engine.candidates.iter().any(|c| c.group_id == "chrome"));
+
+    // User reclaims all detected bloat candidates.
+    let reclaim_bytes: u64 = engine.candidates.iter().map(|c| c.memory_bytes).sum();
+    let reclaim_count = engine.candidates.len() as u64;
+    engine.record_reclaimed(reclaim_bytes, reclaim_count);
+    assert_eq!(engine.reclaimed_ram_bytes, reclaim_bytes);
+    assert_eq!(engine.closed_process_count, reclaim_count);
+
+    // Tick 3 -> Recovery back to Optimal.
+    let snap3 = provider.sample()?;
+    engine.update(&snap3);
+    assert_eq!(engine.current_status(), SystemStatus::Optimal);
+    assert!(engine.health_score >= 85);
+    assert_eq!(engine.candidates, []);
 
     // Exhausted provider returns NoMoreSamples.
     let exhausted = provider.sample();
@@ -192,43 +193,48 @@ fn multi_tick_zen_to_overdrive_boss_hog_reclaim_and_quests() -> Result<(), Box<d
 }
 
 #[test]
-fn settings_and_profile_persistence_affect_boss_detection() -> Result<(), Box<dyn Error>> {
-    let dir = temp_dir("persist");
+fn process_kb_lookup_and_config_toml_roundtrip() -> Result<(), Box<dyn Error>> {
+    // Process knowledge base lookups (case-insensitive and .exe-normalized).
+    let lsass = lookup_process_info("lsass.exe").ok_or("expected lsass in process_kb")?;
+    assert_eq!(lsass.safety, SafetyAdvice::SystemCritical);
+    assert_eq!(lsass.friendly_name, "Local Security Authority");
+
+    let lsass_upper = lookup_process_info("LSASS").ok_or("expected LSASS in process_kb")?;
+    assert_eq!(lsass_upper, lsass);
+
+    let explorer = lookup_process_info("explorer.exe").ok_or("expected explorer in process_kb")?;
+    assert_eq!(explorer.safety, SafetyAdvice::CautionClose);
+
+    let spotify = lookup_process_info("spotify.exe").ok_or("expected spotify in process_kb")?;
+    assert_eq!(spotify.safety, SafetyAdvice::SafeToClose);
+
+    assert_eq!(lookup_process_info("nonexistent_custom_app_xyz.exe"), None);
+
+    // ConfigManager / UserSettings TOML roundtrip.
+    let dir = temp_dir("config_roundtrip");
     let config_mgr = ConfigManager::with_dir(&dir);
 
     let custom_settings = UserSettings {
-        boss_cpu_threshold_pct: 15.0,
-        boss_mem_threshold_pct: 10.0,
-        ..UserSettings::default()
+        tick_rate_ms: 500,
+        theme: ThemeId::PaperTelemetry,
+        default_lens: ResourceLens::Memory,
+        show_satellites: false,
+        default_mode: OptimizationMode::WorkFocus,
+        cpu_alert_threshold_pct: 60.0,
+        mem_alert_threshold_pct: 80.0,
+        allow_protected_override: false,
     };
     config_mgr.save(&custom_settings)?;
+
     let loaded_settings = config_mgr.load();
     assert_eq!(loaded_settings, custom_settings);
 
-    let total_mem = 16 * GIB;
-    let snap = build_snapshot(
-        Utc::now(),
-        35.0,
-        4 * GIB,
-        total_mem,
-        vec![make_process(3001, "node.exe", 18.0, 512 * MIB, 0, 99_999)],
+    let engine = DiagnosticsEngine::new(
+        loaded_settings.default_mode,
+        loaded_settings.cpu_alert_threshold_pct,
+        loaded_settings.mem_alert_threshold_pct,
     );
-
-    // With custom 15% CPU threshold, Node is flagged; with default 25% it would not be.
-    let state_path = config_mgr.state_path();
-    {
-        let mut engine = GamificationEngine::new(Some(state_path.clone()));
-        engine.update(&snap, &loaded_settings, 0);
-        assert_eq!(engine.boss_hogs.len(), 1);
-        assert_eq!(engine.boss_hogs[0].app_name, "Node");
-
-        engine.record_process_reclaimed(512 * MIB, 18.0);
-    }
-
-    // Reloading GamificationEngine from state.json restores XP and bosses_tamed.
-    let reloaded = GamificationEngine::new(Some(state_path));
-    assert_eq!(reloaded.profile.xp, 25);
-    assert_eq!(reloaded.profile.bosses_tamed, 1);
+    assert_eq!(engine.active_mode, OptimizationMode::WorkFocus);
 
     let _ = fs::remove_dir_all(&dir);
     Ok(())
